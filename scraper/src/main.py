@@ -529,6 +529,7 @@ def extract_all_books(
                         "reason": error,
                     }
                 )
+                stats["invalid_records"] +=1
 
                 print(
                     f"INVALID: {product_url}"
