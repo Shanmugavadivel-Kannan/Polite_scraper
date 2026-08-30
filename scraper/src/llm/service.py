@@ -10,16 +10,27 @@ class EnrichmentError(Exception):
 def enrich_with_validation(
     title: str,
     description: str,
-) -> EnrichResponse:
-    raw_response = enrich_book(title, description)
+) -> tuple[EnrichResponse, int]:
+    raw_response, retry_count  = enrich_book(
+        title,
+        description,
+    )
 
     try:
-        return parse_and_validate(raw_response)
-    except ValueError as first_error:
-        repaired_response = repair_book_response(raw_response)
+        result = parse_and_validate(raw_response)
+        return result, retry_count
+
+    except ValueError:
+        repaired_response, repair_retry_count  = repair_book_response(
+            raw_response
+        )
+
+        total_retry_count = retry_count + repair_retry_count
 
         try:
-            return parse_and_validate(repaired_response)
+            result = parse_and_validate(repaired_response)
+            return result, total_retry_count
+
         except ValueError as second_error:
             raise EnrichmentError(
                 "LLM response failed validation after one repair attempt."

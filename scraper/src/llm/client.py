@@ -1,9 +1,13 @@
 import json
 import os
+import time
 from pathlib import Path
+import logging
 
 from dotenv import load_dotenv
-from openai import OpenAI
+
+
+logger = logging.getLogger(__name__)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -11,6 +15,15 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 
 PROMPT_PATH = PROJECT_ROOT / "prompts" / "enrich-v1.md"
+MAX_RETRIES = 2
+BACKOFF_SECONDS = 0.5
+
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    InternalServerError,
+    OpenAI,
+)
 
 
 def load_prompt() -> str:
@@ -18,10 +31,72 @@ def load_prompt() -> str:
 
 
 def create_client() -> OpenAI:
+    timeout = float(os.getenv("LLM_TIMEOUT", "10"))
+
     return OpenAI(
         base_url=os.environ["LLM_BASE_URL"],
         api_key=os.environ["LLM_API_KEY"],
+        timeout=timeout,
     )
+
+
+
+def call_with_retry(client: OpenAI, **kwargs):
+    retry_count = 0
+
+    for attempt in range(MAX_RETRIES + 1):
+        try:
+            response = client.chat.completions.create(**kwargs)
+
+            usage = extract_usage(response)
+
+            if usage:
+                logger.info(
+                    "llm_usage",
+                    extra={
+                        "extra_fields": usage,
+                    },
+                )
+
+            return response, retry_count
+
+        except (
+            APITimeoutError,
+            APIConnectionError,
+            InternalServerError,
+        ):
+            if attempt == MAX_RETRIES:
+                raise
+
+            retry_count += 1
+
+            delay = BACKOFF_SECONDS * (2**attempt)
+            time.sleep(delay)
+
+
+def extract_usage(response) -> dict:
+    usage = getattr(response, "usage", None)
+
+    if usage is None:
+        return {}
+
+    result = {}
+
+    prompt_tokens = getattr(usage, "prompt_tokens", None)
+    completion_tokens = getattr(usage, "completion_tokens", None)
+    total_tokens = getattr(usage, "total_tokens", None)
+
+    if prompt_tokens is not None:
+        result["prompt_tokens"] = prompt_tokens
+
+    if completion_tokens is not None:
+        result["completion_tokens"] = completion_tokens
+
+    if total_tokens is not None:
+        result["total_tokens"] = total_tokens
+
+    return result
+
 
 
 def enrich_book(title: str, description: str) -> str:
@@ -33,7 +108,8 @@ def enrich_book(title: str, description: str) -> str:
         "description": description,
     }
 
-    response = client.chat.completions.create(
+    response, retry_count = call_with_retry(
+        client,
         model=os.environ["LLM_MODEL"],
         messages=[
             {
@@ -46,8 +122,10 @@ def enrich_book(title: str, description: str) -> str:
             },
         ],
     )
+    print("RAW LLM RESPONSE:")
+    print(response.choices[0].message.content)
 
-    return response.choices[0].message.content or ""
+    return response.choices[0].message.content or "", retry_count
 
 def repair_book_response(raw_response: str) -> str:
     client = create_client()
@@ -67,7 +145,8 @@ Do not include explanatory text.
 Invalid response:
 """
 
-    response = client.chat.completions.create(
+    response, retry_count = call_with_retry(
+        client,
         model=os.environ["LLM_MODEL"],
         messages=[
             {
@@ -80,8 +159,11 @@ Invalid response:
             },
         ],
     )
+    print("RAW REPAIR RESPONSE:")
+    print(response.choices[0].message.content)
 
-    return response.choices[0].message.content or ""
+    return response.choices[0].message.content or "", retry_count
+
 
 
 

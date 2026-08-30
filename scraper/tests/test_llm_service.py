@@ -52,18 +52,19 @@ def test_repair_is_attempted_once():
 
     with patch(
         "src.llm.service.enrich_book",
-        return_value='{"invalid": "response"}',
+        return_value=('{"invalid": "response"}', 0),
     ) as mock_enrich, patch(
         "src.llm.service.repair_book_response",
-        return_value=valid_response,
+        return_value=(valid_response, 0),
     ) as mock_repair:
 
-        result = enrich_with_validation(
+        result, retry_count  = enrich_with_validation(
             "The Great Gatsby",
             "A novel about Jay Gatsby.",
         )
 
         assert result.category == Category.FICTION
+        assert retry_count == 0
         mock_enrich.assert_called_once()
         mock_repair.assert_called_once()
 
@@ -71,10 +72,10 @@ def test_repair_is_attempted_once():
 def test_failed_repair_raises_enrichment_error():
     with patch(
         "src.llm.service.enrich_book",
-        return_value='{"invalid": "response"}',
+        return_value=('{"invalid": "response"}', 0),
     ) as mock_enrich, patch(
         "src.llm.service.repair_book_response",
-        return_value='{"still": "invalid"}',
+        return_value=('{"still": "invalid"}', 0),
     ) as mock_repair:
 
         try:
