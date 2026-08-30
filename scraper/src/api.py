@@ -1,15 +1,19 @@
 import os
-from enum import Enum
-from fastapi import FastAPI, Request
+
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+
+from src.llm.schema import Category, EnrichResponse
+from src.llm.service import EnrichmentError, enrich_with_validation
 
 
 app = FastAPI(
     title="FlyRank LLM Enrichment API",
     version="1.0.0",
 )
+
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(
@@ -35,26 +39,11 @@ async def validation_exception_handler(
     )
 
 
-class Category(str, Enum):
-    FICTION = "fiction"
-    NON_FICTION = "non-fiction"
-    OTHER = "other"
-
-
 class EnrichRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     title: str = Field(min_length=1, max_length=500)
     description: str = Field(default="", max_length=2000)
-
-
-class EnrichResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    category: Category
-    summary: str
-    confidence: float = Field(ge=0.0, le=1.0)
-    quality_flags: list[str]
 
 
 @app.post("/enrich", response_model=EnrichResponse)
@@ -67,9 +56,16 @@ def enrich(request: EnrichRequest):
             quality_flags=["stub_mode"],
         )
 
-    return EnrichResponse(
-        category=Category.OTHER,
-        summary="LLM integration will be added in Stage 2.",
-        confidence=0.0,
-        quality_flags=["not_implemented"],
-    )
+    try:
+        return enrich_with_validation(
+            request.title,
+            request.description,
+        )
+    except EnrichmentError:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "LLM response could not be validated "
+                "after one repair attempt."
+            ),
+        )
