@@ -191,7 +191,7 @@ def get_catalogue_cache_file(page_number: int) -> Path:
     return CACHE_DIR / f"catalogue-page-{page_number}.html"
 
 
-def discover_book_urls():
+def discover_book_urls(stats: dict):
     """
     Discover all book URLs from the first three catalogue pages.
     """
@@ -217,6 +217,7 @@ def discover_book_urls():
         html = fetch_page(
             current_url,
             cache_file,
+            stats,
         )
 
         soup = BeautifulSoup(
@@ -691,7 +692,7 @@ def main():
         "failed_pages": 0,
     }
 
-    book_urls = discover_book_urls()
+    book_urls = discover_book_urls(stats)
    
 
     valid_records, errors = (

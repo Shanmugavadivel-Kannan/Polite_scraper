@@ -8,6 +8,12 @@ __pycache__/
 # Scraper HTML cache
 cache/
 
+# Generated scraper output
+output/
+
+# Pytest cache
+.pytest_cache/
+
 # Environment files
 .env
 
