@@ -1,18 +1,41 @@
 from datetime import datetime, timezone
 from pathlib import Path
+import json
+import re
 import time
+import hashlib
 from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
+from pydantic import BaseModel, ConfigDict, HttpUrl, ValidationError
 
 
 BASE_URL = "https://books.toscrape.com/"
 CACHE_DIR = Path("cache")
+OUTPUT_DIR = Path("output")
 
 USER_AGENT = "FlyRankInternshipA9/1.0"
 TIMEOUT = 10
 REQUEST_DELAY = 0.5
+
+
+class BookRecord(BaseModel):
+    """
+    Schema for a validated book record.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str
+    product_url: HttpUrl
+    price_text: str
+    price_gbp: float
+    availability_text: str
+    rating_text: str | None
+    description: str | None
+    source_page: HttpUrl
+    fetched_at: datetime
 
 
 def fetch_page(url: str, cache_file: Path | None = None) -> str:
@@ -49,6 +72,7 @@ def fetch_page(url: str, cache_file: Path | None = None) -> str:
 
     if cache_file:
         cache_file.parent.mkdir(parents=True, exist_ok=True)
+
         cache_file.write_text(
             html,
             encoding="utf-8",
@@ -86,52 +110,82 @@ def discover_book_urls():
 
         cache_file = get_catalogue_cache_file(catalogue_pages)
 
-        if catalogue_pages > 1 and not cache_file.exists():
-            time.sleep(REQUEST_DELAY)
+        if not cache_file.exists():
+            if catalogue_pages > 1:
+                time.sleep(REQUEST_DELAY)
 
         html = fetch_page(
             current_url,
             cache_file,
         )
 
-        soup = BeautifulSoup(html, "html.parser")
+        soup = BeautifulSoup(
+            html,
+            "html.parser",
+        )
 
-        books = soup.select("article.product_pod h3 a")
+        books = soup.select(
+            "article.product_pod h3 a"
+        )
 
         for book in books:
             href = book.get("href")
 
             if href:
-                absolute_url = urljoin(current_url, href)
-                discovered_urls.append(absolute_url)
+                absolute_url = urljoin(
+                    current_url,
+                    href,
+                )
 
-        next_link = soup.select_one("li.next a")
+                discovered_urls.append(
+                    absolute_url
+                )
+
+        next_link = soup.select_one(
+            "li.next a"
+        )
 
         if next_link:
             next_href = next_link.get("href")
 
             if next_href:
-                current_url = urljoin(current_url, next_href)
+                current_url = urljoin(
+                    current_url,
+                    next_href,
+                )
             else:
                 current_url = None
         else:
             current_url = None
 
-    unique_urls = list(dict.fromkeys(discovered_urls))
+    unique_urls = list(
+        dict.fromkeys(discovered_urls)
+    )
 
-    print(f"\ncatalogue_pages={catalogue_pages}")
-    print(f"discovered={len(discovered_urls)}")
-    print(f"unique_urls={len(unique_urls)}")
+    print(
+        f"\ncatalogue_pages={catalogue_pages}"
+    )
+    print(
+        f"discovered={len(discovered_urls)}"
+    )
+    print(
+        f"unique_urls={len(unique_urls)}"
+    )
 
     return unique_urls
 
 
-def get_book_cache_file(book_number: int) -> Path:
+def get_book_cache_file(product_url: str) -> Path:
     """
-    Return the cache filename for a book detail page.
+    Generate a unique and stable cache filename
+    from the complete product URL.
     """
 
-    return CACHE_DIR / f"book-{book_number}.html"
+    url_hash = hashlib.sha256(
+        product_url.encode("utf-8")
+    ).hexdigest()[:16]
+
+    return CACHE_DIR / f"book-{url_hash}.html"
 
 
 def extract_book_record(
@@ -143,44 +197,64 @@ def extract_book_record(
     Extract the required raw fields from one book detail page.
     """
 
-    soup = BeautifulSoup(html, "html.parser")
+    soup = BeautifulSoup(
+        html,
+        "html.parser",
+    )
 
-    # Product information area
-    product_main = soup.select_one("div.product_main")
+    product_main = soup.select_one(
+        "div.product_main"
+    )
 
     if product_main is None:
-        raise ValueError("Product information area not found")
+        raise ValueError(
+            "Product information area not found"
+        )
 
-    # Title
-    title_element = product_main.select_one("h1")
+    title_element = product_main.select_one(
+        "h1"
+    )
 
     if title_element is None:
-        raise ValueError("Title not found")
+        raise ValueError(
+            "Title not found"
+        )
 
-    title = title_element.get_text(strip=True)
+    title = title_element.get_text(
+        strip=True
+    )
 
-    # Price
-    price_element = product_main.select_one(".price_color")
+    price_element = product_main.select_one(
+        ".price_color"
+    )
 
     if price_element is None:
-        raise ValueError("Price not found")
+        raise ValueError(
+            "Price not found"
+        )
 
-    price_text = price_element.get_text(strip=True)
+    price_text = price_element.get_text(
+        strip=True
+    )
+    if "Â£" in price_text:
+         price_text = price_text.replace("Â£", "£")
 
-    # Availability
     availability_element = product_main.select_one(
         ".availability"
     )
 
     if availability_element is None:
-        raise ValueError("Availability not found")
+        raise ValueError(
+            "Availability not found"
+        )
 
-    availability_text = availability_element.get_text(
-        " ",
-        strip=True,
+    availability_text = (
+        availability_element.get_text(
+            " ",
+            strip=True,
+        )
     )
 
-    # Rating
     rating_element = product_main.select_one(
         "p.star-rating"
     )
@@ -188,7 +262,11 @@ def extract_book_record(
     if rating_element is None:
         rating_text = None
     else:
-        classes = rating_element.get("class", [])
+        classes = rating_element.get(
+            "class",
+            [],
+        )
+
         rating_text = next(
             (
                 class_name
@@ -198,7 +276,6 @@ def extract_book_record(
             None,
         )
 
-    # Description
     description_element = soup.select_one(
         "#product_description + p"
     )
@@ -211,8 +288,9 @@ def extract_book_record(
             strip=True,
         )
 
-    # Provenance timestamp
-    fetched_at = datetime.now(timezone.utc).isoformat()
+    fetched_at = datetime.now(
+        timezone.utc
+    ).isoformat()
 
     return {
         "title": title,
@@ -226,21 +304,84 @@ def extract_book_record(
     }
 
 
-def extract_all_books(book_urls: list[str]) -> list[dict]:
+def normalize_price(price_text: str) -> float:
     """
-    Fetch, cache, and extract every book detail page.
+    Convert a price such as '£51.77' or an
+    incorrectly decoded equivalent into a float.
     """
 
-    records = []
+    match = re.search(
+        r"(\d+(?:\.\d{1,2})?)",
+        price_text,
+    )
 
-    for index, product_url in enumerate(book_urls, start=1):
+    if not match:
+        raise ValueError(
+            f"Could not normalize price: {price_text!r}"
+        )
+
+    return float(match.group(1))
+
+
+def normalize_record(raw_record: dict) -> dict:
+    """
+    Normalize a raw scraped record.
+    """
+
+    normalized = raw_record.copy()
+
+    normalized["price_gbp"] = normalize_price(
+        raw_record["price_text"]
+    )
+
+    return normalized
+
+
+def validate_record(
+    normalized_record: dict,
+) -> tuple[BookRecord | None, str | None]:
+    """
+    Validate one normalized record with Pydantic.
+    """
+
+    try:
+        record = BookRecord.model_validate(
+            normalized_record
+        )
+
+        return record, None
+
+    except ValidationError as error:
+        return None, str(error)
+
+    except Exception as error:
+        return None, str(error)
+
+
+def extract_all_books(
+    book_urls: list[str],
+) -> tuple[list[dict], list[dict]]:
+    """
+    Fetch, cache, extract, normalize, and validate
+    every book detail page.
+    """
+
+    valid_records = []
+    errors = []
+
+    for index, product_url in enumerate(
+        book_urls,
+        start=1,
+    ):
 
         print(
             f"\nBook {index}/{len(book_urls)}: "
             f"{product_url}"
         )
 
-        cache_file = get_book_cache_file(index)
+        cache_file = get_book_cache_file(
+            product_url
+        )
 
         try:
             if not cache_file.exists():
@@ -251,8 +392,9 @@ def extract_all_books(book_urls: list[str]) -> list[dict]:
                 cache_file,
             )
 
-            # Determine the catalogue page from the book position.
-            source_page_number = ((index - 1) // 20) + 1
+            source_page_number = (
+                (index - 1) // 20
+            ) + 1
 
             if source_page_number == 1:
                 source_page = BASE_URL
@@ -262,37 +404,146 @@ def extract_all_books(book_urls: list[str]) -> list[dict]:
                     f"page-{source_page_number}.html"
                 )
 
-            record = extract_book_record(
+            raw_record = extract_book_record(
                 html=html,
                 product_url=product_url,
                 source_page=source_page,
             )
 
-            records.append(record)
+            normalized_record = normalize_record(
+                raw_record
+            )
+
+            validated_record, error = (
+                validate_record(
+                    normalized_record
+                )
+            )
+
+            if validated_record is None:
+                errors.append(
+                    {
+                        "product_url": product_url,
+                        "reason": error,
+                    }
+                )
+
+                print(
+                    f"INVALID: {product_url}"
+                )
+
+                continue
+
+            valid_records.append(
+                validated_record.model_dump(
+                    mode="json"
+                )
+            )
 
         except Exception as error:
+            errors.append(
+                {
+                    "product_url": product_url,
+                    "reason": str(error),
+                }
+            )
+
             print(
                 f"FAILED: {product_url} — {error}"
             )
 
-    return records
+    return valid_records, errors
+
+
+def save_json(
+    path: Path,
+    data,
+) -> None:
+    """
+    Save data as formatted JSON.
+    """
+
+    path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    path.write_text(
+        json.dumps(
+            data,
+            indent=2,
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+
+def save_outputs(
+    valid_records: list[dict],
+    errors: list[dict],
+) -> None:
+    """
+    Store validated records and validation errors.
+    """
+
+    OUTPUT_DIR.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    # Use product_url as the unique identity.
+    unique_records = {}
+
+    for record in valid_records:
+        unique_records[
+            record["product_url"]
+        ] = record
+
+    final_records = list(
+        unique_records.values()
+    )
+
+    save_json(
+        OUTPUT_DIR / "books.json",
+        final_records,
+    )
+
+    save_json(
+        OUTPUT_DIR / "errors.json",
+        errors,
+    )
+
+    print(
+        f"\nvalid_records={len(final_records)}"
+    )
+    print(
+        f"invalid_records={len(errors)}"
+    )
 
 
 def main():
-    print("FlyRank Internship - Assignment A9")
-    print("The Polite Scraper")
+    print(
+        "FlyRank Internship - Assignment A9"
+    )
+    print(
+        "The Polite Scraper"
+    )
 
     book_urls = discover_book_urls()
 
-    records = extract_all_books(book_urls)
-
-    print(
-        f"\ndetail_pages={len(records)}"
+    valid_records, errors = (
+        extract_all_books(book_urls)
     )
 
-    if records:
-        print("\nFirst complete raw record:")
-        print(records[0])
+    save_outputs(
+        valid_records,
+        errors,
+    )
+
+    print(
+        f"\nbooks.json records="
+        f"{len(valid_records)}"
+    )
 
 
 if __name__ == "__main__":
