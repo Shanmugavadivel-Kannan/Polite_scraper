@@ -1,0 +1,16 @@
+# Python virtual environment
+.venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Scraper HTML cache
+cache/
+
+# Environment files
+.env
+
+# IDE files
+.vscode/
+.idea/
