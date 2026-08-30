@@ -4,6 +4,8 @@ import json
 import re
 import time
 import hashlib
+import time
+from time import perf_counter
 from urllib.parse import urljoin
 
 import requests
@@ -38,16 +40,34 @@ class BookRecord(BaseModel):
     fetched_at: datetime
 
 
-def fetch_page(url: str, cache_file: Path | None = None) -> str:
+
+
+
+def fetch_page(
+    url: str,
+    cache_file: Path | None = None,
+    stats: dict | None = None,
+) -> str:
     """
     Fetch a page from the website or read it from cache.
+
+    A timeout or 5xx error is retried once.
+    403 and 404 are never retried.
     """
 
     if cache_file and cache_file.exists():
-        html = cache_file.read_text(encoding="utf-8")
+        html = cache_file.read_text(
+            encoding="utf-8"
+        )
 
         print(f"CACHE HIT: {url}")
-        print(f"response_size={len(html.encode('utf-8'))} bytes")
+        print(
+            f"response_size="
+            f"{len(html.encode('utf-8'))} bytes"
+        )
+
+        if stats is not None:
+            stats["cache_hits"] += 1
 
         return html
 
@@ -55,32 +75,112 @@ def fetch_page(url: str, cache_file: Path | None = None) -> str:
         "User-Agent": USER_AGENT
     }
 
-    print(f"FETCH: {url}")
+    max_attempts = 2
 
-    response = requests.get(
-        url,
-        headers=headers,
-        timeout=TIMEOUT,
+    for attempt in range(1, max_attempts + 1):
+
+        print(
+            f"FETCH: {url} "
+            f"(attempt {attempt}/{max_attempts})"
+        )
+
+        try:
+            if stats is not None:
+                stats["pages_fetched"] += 1
+
+            response = requests.get(
+                url,
+                headers=headers,
+                timeout=TIMEOUT,
+            )
+
+            status = response.status_code
+
+            if status == 200:
+                html = response.text
+
+                if cache_file:
+                    cache_file.parent.mkdir(
+                        parents=True,
+                        exist_ok=True,
+                    )
+
+                    cache_file.write_text(
+                        html,
+                        encoding="utf-8",
+                    )
+
+                print(
+                    f"response_size="
+                    f"{len(response.content)} bytes"
+                )
+
+                return html
+
+            # Never retry these.
+            if status in (403, 404):
+                raise RuntimeError(
+                    f"HTTP {status} — "
+                    f"not retrying"
+                )
+
+            # Retry server errors once.
+            if 500 <= status <= 599:
+
+                if attempt < max_attempts:
+                    print(
+                        f"HTTP {status}; "
+                        f"retrying once..."
+                    )
+
+                    time.sleep(1)
+
+                    continue
+
+                raise RuntimeError(
+                    f"HTTP {status} "
+                    f"after retry"
+                )
+
+            # Other non-200 responses
+            raise RuntimeError(
+                f"HTTP {status}"
+            )
+
+        except requests.Timeout:
+
+            if attempt < max_attempts:
+                print(
+                    "TIMEOUT; retrying once..."
+                )
+
+                time.sleep(1)
+
+                continue
+
+            raise RuntimeError(
+                "Request timed out after retry"
+            )
+
+        except requests.RequestException as error:
+
+            if attempt < max_attempts:
+                print(
+                    f"Request error: {error}; "
+                    f"retrying once..."
+                )
+
+                time.sleep(1)
+
+                continue
+
+            raise RuntimeError(
+                f"Request failed: {error}"
+            )
+
+    raise RuntimeError(
+        f"Failed to fetch {url}"
     )
-
-    if response.status_code != 200:
-        raise RuntimeError(
-            f"Failed to fetch {url}: HTTP {response.status_code}"
-        )
-
-    html = response.text
-
-    if cache_file:
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-
-        cache_file.write_text(
-            html,
-            encoding="utf-8",
-        )
-
-    print(f"response_size={len(response.content)} bytes")
-
-    return html
 
 
 def get_catalogue_cache_file(page_number: int) -> Path:
@@ -360,6 +460,7 @@ def validate_record(
 
 def extract_all_books(
     book_urls: list[str],
+    stats: dict,
 ) -> tuple[list[dict], list[dict]]:
     """
     Fetch, cache, extract, normalize, and validate
@@ -390,6 +491,7 @@ def extract_all_books(
             html = fetch_page(
                 product_url,
                 cache_file,
+                stats,
             )
 
             source_page_number = (
@@ -439,6 +541,7 @@ def extract_all_books(
                     mode="json"
                 )
             )
+            stats["valid_records"] += 1
 
         except Exception as error:
             errors.append(
@@ -447,6 +550,7 @@ def extract_all_books(
                     "reason": str(error),
                 }
             )
+            stats["failed_pages"] += 1
 
             print(
                 f"FAILED: {product_url} — {error}"
@@ -517,9 +621,53 @@ def save_outputs(
         f"\nvalid_records={len(final_records)}"
     )
     print(
-        f"invalid_records={len(errors)}"
+        f"errors_logged={len(errors)}"
     )
 
+def save_run_report(
+    stats: dict,
+    start_time: str,
+    duration_seconds: float,
+) -> None:
+    """
+    Save an honest report about the scraper run.
+    """
+
+    report = {
+        "start_time": start_time,
+        "duration_seconds": round(
+            duration_seconds,
+            3,
+        ),
+        "pages_fetched": stats[
+            "pages_fetched"
+        ],
+        "cache_hits": stats[
+            "cache_hits"
+        ],
+        "valid_records": stats[
+            "valid_records"
+        ],
+        "invalid_records": stats[
+            "invalid_records"
+        ],
+        "failed_pages": stats[
+            "failed_pages"
+        ],
+    }
+
+    save_json(
+        OUTPUT_DIR / "run-report.json",
+        report,
+    )
+
+    print("\nRun report:")
+    print(
+        json.dumps(
+            report,
+            indent=2,
+        )
+    )
 
 def main():
     print(
@@ -529,10 +677,28 @@ def main():
         "The Polite Scraper"
     )
 
+    start_timestamp = datetime.now(
+        timezone.utc
+    ).isoformat()
+
+    start_counter = perf_counter()
+
+    stats = {
+        "pages_fetched": 0,
+        "cache_hits": 0,
+        "valid_records": 0,
+        "invalid_records": 0,
+        "failed_pages": 0,
+    }
+
     book_urls = discover_book_urls()
+   
 
     valid_records, errors = (
-        extract_all_books(book_urls)
+        extract_all_books(
+            book_urls,
+            stats,
+        )
     )
 
     save_outputs(
@@ -540,10 +706,17 @@ def main():
         errors,
     )
 
-    print(
-        f"\nbooks.json records="
-        f"{len(valid_records)}"
+    duration = (
+        perf_counter()
+        - start_counter
     )
+
+    save_run_report(
+        stats=stats,
+        start_time=start_timestamp,
+        duration_seconds=duration,
+    )
+    
 
 
 if __name__ == "__main__":
